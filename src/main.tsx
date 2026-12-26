@@ -59,6 +59,32 @@ function chatStorageKey(token: string): string {
   return `twiggy-chat-${token.slice(0, 16)}`;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+
+function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function parseJsonResponse(response: Response, fallbackMessage: string): Promise<any> {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (!response.ok) {
+      const snippet = text.trim().replace(/\s+/g, " ").slice(0, 120);
+      throw new Error(
+        response.status === 404
+          ? `API endpoint not found (404). Check that VITE_API_BASE_URL points to your running backend.`
+          : `${fallbackMessage} (${response.status}): ${snippet}`
+      );
+    }
+    throw new Error("Server returned an invalid JSON response.");
+  }
+}
+
 function loadStoredMessages(token: string): Message[] {
   if (!token) return [defaultWelcomeMessage];
   try {
@@ -156,7 +182,7 @@ function App() {
   }, []);
 
   const request = useCallback(async (path: string, init: RequestInit = {}) => {
-    const response = await fetch(path, {
+    const response = await fetch(apiUrl(path), {
       ...init,
       headers: {
         "Content-Type": "application/json",
@@ -164,8 +190,8 @@ function App() {
         ...init.headers
       }
     });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error ?? "Request failed");
+    const body = await parseJsonResponse(response, "Request failed");
+    if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : "Request failed");
     return body;
   }, [token]);
 
@@ -281,7 +307,7 @@ function App() {
     let previousStatus = "";
     const listen = async () => {
       try {
-        const response = await fetch(`/api/orders/${lastOrder.order_id}/stream`, {
+        const response = await fetch(apiUrl(`/api/orders/${lastOrder.order_id}/stream`), {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal
         });
@@ -374,13 +400,13 @@ function App() {
     try {
       const path = mode === "signup" ? "/api/auth/signup" : "/api/auth/login";
       const body = mode === "signup" ? { email, password, name } : { email, password };
-      const response = await fetch(path, {
+      const response = await fetch(apiUrl(path), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Could not authenticate");
+      const result = await parseJsonResponse(response, "Could not authenticate");
+      if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "Could not authenticate");
       if (typeof result.token !== "string" || !result.token) throw new Error("Authentication did not return a session token");
       sessionStorage.setItem("twiggy-token", result.token);
       setProfileReady(false);
@@ -415,14 +441,14 @@ function App() {
     setAuthLoading(true);
     setAuthNotice(null);
     try {
-      const response = await fetch("/api/eval/token", {
+      const response = await fetch(apiUrl("/api/eval/token"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ diet: "veg", city: "Bengaluru", allergens: [], budget: 500 })
       });
-      const result = await response.json();
+      const result = await parseJsonResponse(response, "Could not start a guest session");
       if (!response.ok || typeof result.token !== "string") {
-        throw new Error(result.error ?? "Could not start a guest session");
+        throw new Error(typeof result.error === "string" ? result.error : "Could not start a guest session");
       }
       sessionStorage.setItem("twiggy-token", result.token);
       setProfileReady(false);
@@ -911,14 +937,14 @@ function App() {
       });
     };
     try {
-      const response = await fetch("/api/chat/stream", {
+      const response = await fetch(apiUrl("/api/chat/stream"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ text })
       });
       if (!response.ok) {
-        const errorBody = await response.json();
-        throw new Error(errorBody.error ?? "Chat request failed");
+        const errorBody = await parseJsonResponse(response, "Chat request failed");
+        throw new Error(typeof errorBody.error === "string" ? errorBody.error : "Chat request failed");
       }
       if (!response.body) throw new Error("Streaming is unavailable in this browser");
       const reader = response.body.getReader();
