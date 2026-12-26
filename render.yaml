@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: node
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: twiggy-genie-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: TWIGGY_DATA_DIR
+        value: /var/data
