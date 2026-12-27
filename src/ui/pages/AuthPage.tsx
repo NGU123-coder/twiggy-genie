@@ -17,6 +17,8 @@ type AuthPageProps = {
   password: string;
   setPassword: (value: string) => void;
   onSubmit: (mode: "login" | "signup") => Promise<boolean>;
+  onForgotPassword: (email: string) => Promise<{ message: string; expires_in_minutes: number; dev_reset_code?: string } | null>;
+  onResetPassword: (payload: { email: string; code: string; password: string }) => Promise<boolean>;
   onContinueAsGuest: () => Promise<void>;
   onLogOut: () => Promise<void>;
   navigate: (route: PageRoute) => void;
@@ -39,17 +41,78 @@ export function AuthPage(props: AuthPageProps) {
   const {
     mode, hasSession, account, authLoading, authNotice, setAuthNotice,
     theme, toggleTheme, name, setName, email, setEmail, password, setPassword,
-    onSubmit, onContinueAsGuest, onLogOut, navigate
+    onSubmit, onForgotPassword, onResetPassword, onContinueAsGuest, onLogOut, navigate
   } = props;
 
   const [showPassword, setShowPassword] = useState(false);
-  const strength = passwordStrength(password);
+  const [resetView, setResetView] = useState<"none" | "request" | "verify">("none");
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [demoResetCode, setDemoResetCode] = useState<string | null>(null);
+  const [resetExpiresMinutes, setResetExpiresMinutes] = useState<number>(15);
+
+  const strength = passwordStrength(resetView === "verify" ? newPassword : password);
   const isAlreadySignedIn = Boolean(account && !account.is_guest);
+  const isDuplicateEmailError = Boolean(
+    mode === "signup"
+    && resetView === "none"
+    && authNotice?.kind === "error"
+    && /already exists/i.test(authNotice.text)
+  );
+
+  const exitResetFlow = (targetRoute: "/login" | "/signup" = "/login") => {
+    setResetView("none");
+    setResetCode("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setDemoResetCode(null);
+    setAuthNotice(null);
+    navigate(targetRoute);
+  };
+
+  const openForgotPassword = () => {
+    setAuthNotice(null);
+    setPassword("");
+    setResetCode("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setDemoResetCode(null);
+    setResetView("request");
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const ok = await onSubmit(mode);
     if (ok) navigate("/");
+  };
+
+  const handleRequestReset = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const result = await onForgotPassword(email);
+    if (result) {
+      setDemoResetCode(result.dev_reset_code ?? null);
+      setResetExpiresMinutes(result.expires_in_minutes);
+      setResetView("verify");
+    }
+  };
+
+  const handleConfirmReset = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (newPassword !== confirmPassword) {
+      setAuthNotice({ kind: "error", text: "Passwords do not match" });
+      return;
+    }
+    const ok = await onResetPassword({ email, code: resetCode, password: newPassword });
+    if (ok) {
+      setResetView("none");
+      setResetCode("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setDemoResetCode(null);
+      navigate("/");
+    }
   };
 
   return (
@@ -122,110 +185,279 @@ export function AuthPage(props: AuthPageProps) {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode === "login"}
-                  className={mode === "login" ? "active" : ""}
-                  onClick={() => { setAuthNotice(null); setPassword(""); navigate("/login"); }}
+                  aria-selected={mode === "login" && resetView === "none"}
+                  className={mode === "login" && resetView === "none" ? "active" : ""}
+                  onClick={() => { setPassword(""); exitResetFlow("/login"); }}
                 >
                   Log in
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mode === "signup"}
-                  className={mode === "signup" ? "active" : ""}
-                  onClick={() => { setAuthNotice(null); setPassword(""); navigate("/signup"); }}
+                  aria-selected={mode === "signup" && resetView === "none"}
+                  className={mode === "signup" && resetView === "none" ? "active" : ""}
+                  onClick={() => { setPassword(""); exitResetFlow("/signup"); }}
                 >
                   Create account
                 </button>
               </div>
 
-              <div className="auth-card-heading">
-                <h2>{mode === "signup" ? "Create your Twiggy account" : "Welcome back"}</h2>
-                <p>{mode === "signup" ? "Fresh account with its own profile, cart, and history." : "Log in to access your saved profile and past orders."}</p>
-              </div>
+              {resetView === "request" ? (
+                <>
+                  <div className="auth-card-heading">
+                    <h2>Reset your password</h2>
+                    <p>Enter your account email and we’ll generate a 6-digit verification code.</p>
+                  </div>
 
-              {authNotice && (
-                <div className={`auth-notice ${authNotice.kind}`} role="status">{authNotice.text}</div>
-              )}
+                  {authNotice && (
+                    <div className={`auth-notice ${authNotice.kind}`} role="status">{authNotice.text}</div>
+                  )}
 
-              <form className="auth-form large" onSubmit={(event) => void handleSubmit(event)}>
-                {mode === "signup" && (
-                  <label className="auth-field">
-                    <span>Full name</span>
-                    <input
-                      placeholder="e.g. Aarav Sharma"
-                      autoComplete="name"
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                      required
-                    />
-                  </label>
-                )}
+                  <form className="auth-form large" onSubmit={(event) => void handleRequestReset(event)}>
+                    <label className="auth-field">
+                      <span>Email address</span>
+                      <input
+                        type="email"
+                        placeholder="you@example.com"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        required
+                      />
+                    </label>
 
-                <label className="auth-field">
-                  <span>Email address</span>
-                  <input
-                    type="email"
-                    placeholder="you@example.com"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    required
-                  />
-                </label>
+                    <button className="primary-btn full-w auth-submit" type="submit" disabled={authLoading}>
+                      {authLoading ? "Sending code…" : "Send reset code"}
+                    </button>
+                  </form>
 
-                <label className="auth-field">
-                  <span>Password</span>
-                  <div className="password-field">
-                    <input
-                      type={showPassword ? "text" : "password"}
-                      placeholder={mode === "signup" ? "At least 8 characters" : "Enter your password"}
-                      autoComplete={mode === "signup" ? "new-password" : "current-password"}
-                      minLength={mode === "signup" ? 8 : undefined}
-                      maxLength={128}
-                      value={password}
-                      onChange={(event) => setPassword(event.target.value)}
-                      required
-                    />
-                    <button
-                      type="button"
-                      className="pw-toggle"
-                      onClick={() => setShowPassword((value) => !value)}
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                    >
-                      {showPassword ? "Hide" : "Show"}
+                  <div className="auth-reset-actions">
+                    <button type="button" className="auth-link-btn" onClick={() => exitResetFlow("/login")}>
+                      ← Back to log in
+                    </button>
+                    <button type="button" className="auth-link-btn" onClick={() => exitResetFlow("/signup")}>
+                      Create new account
                     </button>
                   </div>
-                </label>
-
-                {mode === "signup" && password && (
-                  <div className="pw-strength">
-                    <div className="pw-bars">
-                      {[1, 2, 3, 4].map((level) => (
-                        <i key={level} className={level <= strength.score ? strength.tone : ""} />
-                      ))}
-                    </div>
-                    <span>{strength.label}</span>
+                </>
+              ) : resetView === "verify" ? (
+                <>
+                  <div className="auth-card-heading">
+                    <h2>Enter reset code</h2>
+                    <p>Check for the 6-digit code sent to <strong>{email.trim()}</strong>. It expires in {resetExpiresMinutes} minutes.</p>
                   </div>
-                )}
 
-                <button className="primary-btn full-w auth-submit" type="submit" disabled={authLoading}>
-                  {authLoading
-                    ? "Please wait…"
-                    : mode === "signup"
-                      ? "Create account & continue"
-                      : "Log in & continue"}
-                </button>
-              </form>
+                  {authNotice && (
+                    <div className={`auth-notice ${authNotice.kind}`} role="status">{authNotice.text}</div>
+                  )}
 
-              <div className="auth-divider"><span>OR</span></div>
+                  {demoResetCode && (
+                    <div className="auth-code-banner" role="note">
+                      <div>
+                        <div>Demo mode (no email service configured)</div>
+                        <strong>{demoResetCode}</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => setResetCode(demoResetCode)}
+                      >
+                        Fill code
+                      </button>
+                    </div>
+                  )}
 
-              <button type="button" className="secondary-btn full-w" disabled={authLoading} onClick={() => void onContinueAsGuest()}>
-                {authLoading ? "Starting guest session…" : "Continue as guest"}
-              </button>
-              <p className="auth-footnote">
-                Guest sessions stay separate and never overwrite your registered account.
-              </p>
+                  <form className="auth-form large" onSubmit={(event) => void handleConfirmReset(event)}>
+                    <label className="auth-field">
+                      <span>6-digit reset code</span>
+                      <input
+                        className="auth-code-input"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="\d{6}"
+                        maxLength={6}
+                        placeholder="000000"
+                        autoComplete="one-time-code"
+                        value={resetCode}
+                        onChange={(event) => setResetCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                        required
+                      />
+                    </label>
+
+                    <label className="auth-field">
+                      <span>New password</span>
+                      <div className="password-field">
+                        <input
+                          type={showNewPassword ? "text" : "password"}
+                          placeholder="At least 8 characters"
+                          autoComplete="new-password"
+                          minLength={8}
+                          maxLength={128}
+                          value={newPassword}
+                          onChange={(event) => setNewPassword(event.target.value)}
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="pw-toggle"
+                          onClick={() => setShowNewPassword((value) => !value)}
+                          aria-label={showNewPassword ? "Hide password" : "Show password"}
+                        >
+                          {showNewPassword ? "Hide" : "Show"}
+                        </button>
+                      </div>
+                    </label>
+
+                    {newPassword && (
+                      <div className="pw-strength">
+                        <div className="pw-bars">
+                          {[1, 2, 3, 4].map((level) => (
+                            <i key={level} className={level <= strength.score ? strength.tone : ""} />
+                          ))}
+                        </div>
+                        <span>{strength.label}</span>
+                      </div>
+                    )}
+
+                    <label className="auth-field">
+                      <span>Confirm new password</span>
+                      <input
+                        type={showNewPassword ? "text" : "password"}
+                        placeholder="Re-enter your new password"
+                        autoComplete="new-password"
+                        minLength={8}
+                        maxLength={128}
+                        value={confirmPassword}
+                        onChange={(event) => setConfirmPassword(event.target.value)}
+                        required
+                      />
+                    </label>
+
+                    <button className="primary-btn full-w auth-submit" type="submit" disabled={authLoading}>
+                      {authLoading ? "Updating password…" : "Reset password & sign in"}
+                    </button>
+                  </form>
+
+                  <div className="auth-reset-actions">
+                    <button type="button" className="auth-link-btn" onClick={() => { setResetView("request"); setAuthNotice(null); }}>
+                      ← Change email
+                    </button>
+                    <button type="button" className="auth-link-btn" disabled={authLoading} onClick={() => void handleRequestReset()}>
+                      Resend code
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="auth-card-heading">
+                    <h2>{mode === "signup" ? "Create your Twiggy account" : "Welcome back"}</h2>
+                    <p>{mode === "signup" ? "Fresh account with its own profile, cart, and history." : "Log in to access your saved profile and past orders."}</p>
+                  </div>
+
+                  {authNotice && (
+                    <div className={`auth-notice ${authNotice.kind}`} role="status">
+                      <div>{authNotice.text}</div>
+                      {isDuplicateEmailError && (
+                        <div className="auth-inline-actions">
+                          <button type="button" className="auth-link-btn" onClick={() => { setAuthNotice(null); setPassword(""); navigate("/login"); }}>
+                            Log in instead
+                          </button>
+                          <span aria-hidden="true">·</span>
+                          <button type="button" className="auth-link-btn" onClick={openForgotPassword}>
+                            Forgot password?
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <form className="auth-form large" onSubmit={(event) => void handleSubmit(event)}>
+                    {mode === "signup" && (
+                      <label className="auth-field">
+                        <span>Full name</span>
+                        <input
+                          placeholder="e.g. Aarav Sharma"
+                          autoComplete="name"
+                          value={name}
+                          onChange={(event) => setName(event.target.value)}
+                          required
+                        />
+                      </label>
+                    )}
+
+                    <label className="auth-field">
+                      <span>Email address</span>
+                      <input
+                        type="email"
+                        placeholder="you@example.com"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        required
+                      />
+                    </label>
+
+                    <label className="auth-field">
+                      <span className="auth-label-row">
+                        <span>Password</span>
+                        {mode === "login" && (
+                          <button type="button" className="auth-link-btn" onClick={openForgotPassword}>
+                            Forgot password?
+                          </button>
+                        )}
+                      </span>
+                      <div className="password-field">
+                        <input
+                          type={showPassword ? "text" : "password"}
+                          placeholder={mode === "signup" ? "At least 8 characters" : "Enter your password"}
+                          autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                          minLength={mode === "signup" ? 8 : undefined}
+                          maxLength={128}
+                          value={password}
+                          onChange={(event) => setPassword(event.target.value)}
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="pw-toggle"
+                          onClick={() => setShowPassword((value) => !value)}
+                          aria-label={showPassword ? "Hide password" : "Show password"}
+                        >
+                          {showPassword ? "Hide" : "Show"}
+                        </button>
+                      </div>
+                    </label>
+
+                    {mode === "signup" && password && (
+                      <div className="pw-strength">
+                        <div className="pw-bars">
+                          {[1, 2, 3, 4].map((level) => (
+                            <i key={level} className={level <= strength.score ? strength.tone : ""} />
+                          ))}
+                        </div>
+                        <span>{strength.label}</span>
+                      </div>
+                    )}
+
+                    <button className="primary-btn full-w auth-submit" type="submit" disabled={authLoading}>
+                      {authLoading
+                        ? "Please wait…"
+                        : mode === "signup"
+                          ? "Create account & continue"
+                          : "Log in & continue"}
+                    </button>
+                  </form>
+
+                  <div className="auth-divider"><span>OR</span></div>
+
+                  <button type="button" className="secondary-btn full-w" disabled={authLoading} onClick={() => void onContinueAsGuest()}>
+                    {authLoading ? "Starting guest session…" : "Continue as guest"}
+                  </button>
+                  <p className="auth-footnote">
+                    Guest sessions stay separate and never overwrite your registered account.
+                  </p>
+                </>
+              )}
             </>
           )}
         </div>

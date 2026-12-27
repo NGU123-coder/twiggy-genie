@@ -255,9 +255,43 @@ export function createApp(service: TwiggyCommerce = commerce) {
       return sendError(response, error, 401);
     }
   });
+  app.post("/api/auth/forgot-password", authRateLimit, (request, response) => {
+    const body = z.object({ email: z.string() }).safeParse(request.body);
+    if (!body.success) return response.status(400).json({ error: "Enter a valid email address" });
+    try {
+      const result = service.requestPasswordReset(body.data.email);
+      const showDemoCode = process.env.TWIGGY_HIDE_DEMO_RESET_CODE !== "true";
+      return response.json({
+        message: "If an account exists for that email, a 6-digit reset code has been generated.",
+        expires_in_minutes: 15,
+        ...(showDemoCode && result ? { dev_reset_code: result.code } : {})
+      });
+    } catch (error) {
+      return sendError(response, error);
+    }
+  });
+  app.post("/api/auth/reset-password", authRateLimit, (request, response) => {
+    const body = z.object({ email: z.string(), code: z.string(), password: z.string() }).safeParse(request.body);
+    if (!body.success) return response.status(400).json({ error: "Email, 6-digit code, and new password are required" });
+    try {
+      return response.json({
+        token: service.resetPassword(body.data),
+        message: "Password updated. You are now signed in."
+      });
+    } catch (error) {
+      return sendError(response, error);
+    }
+  });
 
   app.use("/api", (request, response, next) => {
-    if (request.path === "/eval/token" || request.path === "/auth/signup" || request.path === "/auth/login" || request.path === "/health") {
+    if (
+      request.path === "/eval/token"
+      || request.path === "/auth/signup"
+      || request.path === "/auth/login"
+      || request.path === "/auth/forgot-password"
+      || request.path === "/auth/reset-password"
+      || request.path === "/health"
+    ) {
       return next();
     }
     return requireUser(service, request, response, next);

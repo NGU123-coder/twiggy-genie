@@ -1001,6 +1001,36 @@ button:active:not(:disabled) { transform: scale(0.98); }
 .pw-bars i.good { background: #77ad57; }
 .pw-bars i.strong { background: #267a44; }
 .auth-submit { height: 42px; font-size: 13px; margin-top: 2px; }
+.auth-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.auth-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #3f6f47;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+}
+.auth-link-btn:hover { text-decoration: underline; }
+.auth-link-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.auth-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.auth-code-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #d7e5cf;
+  background: #f3f9ee;
+  color: #35583a;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.auth-code-banner strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; letter-spacing: 2px; color: #1f442a; }
+.auth-code-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px !important; letter-spacing: 6px; text-align: center; font-weight: 700; }
+.auth-reset-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .auth-divider { display: flex; align-items: center; gap: 10px; color: #9aa39a; font-size: 10px; font-weight: 600; }
 .auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .auth-footnote { margin: -4px 0 0; font-size: 10px; color: var(--muted); text-align: center; }
@@ -1014,6 +1044,9 @@ button:active:not(:disabled) { transform: scale(0.98); }
 [data-theme="dark"] .auth-field { color: #c7d6c9; }
 [data-theme="dark"] .topbar-signin-btn { background: #4d8a51; }
 [data-theme="dark"] .pw-toggle { color: #98cc8f; }
+[data-theme="dark"] .auth-link-btn { color: #98cc8f; }
+[data-theme="dark"] .auth-code-banner { background: #19261f; border-color: #2c4335; color: #cfe2cd; }
+[data-theme="dark"] .auth-code-banner strong { color: #b5e7ab; }
 [data-theme="dark"] .pw-bars i { background: #2a3832; }
 
 @media (max-width: 850px) {

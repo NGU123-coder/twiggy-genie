@@ -737,3 +737,126 @@ test("CORS preflight, group item removal, and eval-token disable flag work clean
     else process.env.TWIGGY_DISABLE_EVAL_TOKEN = prevFlag;
   }
 });
+
+test("duplicate email signup is rejected and forgot/reset password rotates credentials and revokes old sessions", async () => {
+  const email = "ResetUser@Example.Test";
+  const initialPassword = "old-password-123";
+  const nextPassword = "new-password-456";
+
+  const signup = await fetch(`${baseUrl}/api/auth/signup`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: initialPassword, name: "Reset User" })
+  });
+  assert.equal(signup.status, 201);
+  const { token: oldToken } = await signup.json() as { token: string };
+
+  const dup = await fetch(`${baseUrl}/api/auth/signup`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: `  ${email.toLowerCase()}  `, password: "another-password-123" })
+  });
+  assert.equal(dup.status, 400);
+  assert.match((await dup.json() as { error: string }).error, /already exists/i);
+
+  const unknownForgot = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "nobody@example.test" })
+  });
+  assert.equal(unknownForgot.status, 200);
+  assert.equal((await unknownForgot.json() as { dev_reset_code?: string }).dev_reset_code, undefined);
+
+  const forgot = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: email.toLowerCase() })
+  });
+  assert.equal(forgot.status, 200);
+  const forgotBody = await forgot.json() as { dev_reset_code?: string; expires_in_minutes: number };
+  assert.equal(forgotBody.expires_in_minutes, 15);
+  assert.match(forgotBody.dev_reset_code ?? "", /^\d{6}$/);
+
+  const badCode = await fetch(`${baseUrl}/api/auth/reset-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, code: forgotBody.dev_reset_code === "000000" ? "111111" : "000000", password: nextPassword })
+  });
+  assert.equal(badCode.status, 400);
+
+  const reset = await fetch(`${baseUrl}/api/auth/reset-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: ` ${email.toUpperCase()} `, code: forgotBody.dev_reset_code, password: nextPassword })
+  });
+  assert.equal(reset.status, 200);
+  const { token: freshToken } = await reset.json() as { token: string };
+  assert.ok(freshToken);
+
+  const oldSessionCheck = await fetch(`${baseUrl}/api/profile`, { headers: { authorization: `Bearer ${oldToken}` } });
+  assert.equal(oldSessionCheck.status, 401);
+  const newSessionCheck = await fetch(`${baseUrl}/api/profile`, { headers: { authorization: `Bearer ${freshToken}` } });
+  assert.equal(newSessionCheck.status, 200);
+
+  const oldLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: initialPassword })
+  });
+  assert.equal(oldLogin.status, 401);
+
+  const newLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: nextPassword })
+  });
+  assert.equal(newLogin.status, 200);
+
+  const reused = await fetch(`${baseUrl}/api/auth/reset-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, code: forgotBody.dev_reset_code, password: "third-password-789" })
+  });
+  assert.equal(reused.status, 400);
+
+  const prevHideFlag = process.env.TWIGGY_HIDE_DEMO_RESET_CODE;
+  process.env.TWIGGY_HIDE_DEMO_RESET_CODE = "true";
+  try {
+    const hidden = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email })
+    });
+    assert.equal(hidden.status, 200);
+    assert.equal((await hidden.json() as { dev_reset_code?: string }).dev_reset_code, undefined);
+  } finally {
+    if (prevHideFlag === undefined) delete process.env.TWIGGY_HIDE_DEMO_RESET_CODE;
+    else process.env.TWIGGY_HIDE_DEMO_RESET_CODE = prevHideFlag;
+  }
+
+  let clockNow = Date.now();
+  const isolated = new TwiggyCommerce({ persistent: false, clock: () => clockNow });
+  isolated.signUp({ email: "limits@example.test", password: "password-123" });
+  const issued = isolated.requestPasswordReset("limits@example.test");
+  assert.ok(issued);
+  const wrong = issued.code === "999999" ? "888888" : "999999";
+  for (let i = 0; i < 5; i += 1) {
+    assert.throws(() => isolated.resetPassword({ email: "limits@example.test", code: wrong, password: "new-password-123" }));
+  }
+  assert.throws(
+    () => isolated.resetPassword({ email: "limits@example.test", code: issued.code, password: "new-password-123" }),
+    /Invalid or expired/i
+  );
+
+  const expiring = isolated.requestPasswordReset("limits@example.test");
+  assert.ok(expiring);
+  clockNow += 16 * 60 * 1000;
+  assert.throws(
+    () => isolated.resetPassword({ email: "limits@example.test", code: expiring.code, password: "new-password-123" }),
+    /expired/i
+  );
+
+  const guestToken = isolated.createEvaluationUser({ diet: "veg" });
+  const guestAccount = isolated.account(isolated.authenticate(guestToken)!);
+  assert.equal(isolated.requestPasswordReset(guestAccount.email), null);
+});

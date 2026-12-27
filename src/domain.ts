@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -100,6 +100,7 @@ export type Order = {
 };
 type User = { id: string; email: string; name: string; passwordHash: string; profile: Profile };
 type Confirmation = { userId: string; snapshot: string; expiresAt: number; total: number };
+type PasswordReset = { userId: string; codeHash: string; expiresAt: number; attempts: number };
 type GroupOrder = { code: string; hostId: string; city: string; items: CartLine[]; restaurantId?: string; mergedAt?: number };
 type State = {
   users: User[];
@@ -107,6 +108,7 @@ type State = {
   orders: Order[];
   tokens?: Record<string, string>;
   confirmations?: Record<string, Confirmation>;
+  passwordResets?: Record<string, PasswordReset>;
   groupOrders?: Record<string, GroupOrder>;
   favorites?: Record<string, string[]>;
   cartMeta?: Record<string, CartMeta>;
@@ -233,6 +235,7 @@ function serializeError(error: unknown): string {
 export class TwiggyCommerce {
   private readonly tokens = new Map<string, string>();
   private readonly confirmations = new Map<string, Confirmation>();
+  private readonly passwordResets = new Map<string, PasswordReset>();
   private readonly groupOrders = new Map<string, GroupOrder>();
   private readonly statePath = resolve(process.env.TWIGGY_DATA_DIR ?? dataDirectory, "state.json");
   private readonly persistent: boolean;
@@ -265,6 +268,12 @@ export class TwiggyCommerce {
         if (confirmation.expiresAt > now) this.confirmations.set(id, confirmation);
       }
     }
+    if (loaded.passwordResets) {
+      const now = this.now();
+      for (const [userId, reset] of Object.entries(loaded.passwordResets)) {
+        if (reset.expiresAt > now && reset.attempts < 5) this.passwordResets.set(userId, reset);
+      }
+    }
     if (loaded.groupOrders) {
       for (const [code, group] of Object.entries(loaded.groupOrders)) {
         this.groupOrders.set(code, group);
@@ -278,12 +287,16 @@ export class TwiggyCommerce {
     for (const [id, confirmation] of this.confirmations) {
       if (confirmation.expiresAt <= now) this.confirmations.delete(id);
     }
+    for (const [userId, reset] of this.passwordResets) {
+      if (reset.expiresAt <= now || reset.attempts >= 5) this.passwordResets.delete(userId);
+    }
     const serialized: State = {
       users: this.state.users,
       carts: this.state.carts,
       orders: this.state.orders,
       tokens: Object.fromEntries(this.tokens),
       confirmations: Object.fromEntries(this.confirmations),
+      passwordResets: Object.fromEntries(this.passwordResets),
       groupOrders: Object.fromEntries(this.groupOrders),
       favorites: this.state.favorites ?? {},
       cartMeta: this.state.cartMeta ?? {},
@@ -347,6 +360,59 @@ export class TwiggyCommerce {
     if (input.password.length > 128) throw new Error("Email or password is incorrect");
     const user = this.state.users.find((candidate) => candidate.email === input.email.trim().toLowerCase());
     if (!user || !passwordMatches(input.password, user.passwordHash)) throw new Error("Email or password is incorrect");
+    return this.issueToken(user.id);
+  }
+
+  requestPasswordReset(rawEmail: string): { code: string; expires_at: string } | null {
+    const email = rawEmail.trim().toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address");
+    const user = this.state.users.find((candidate) => candidate.email === email && candidate.passwordHash.length > 0);
+    if (!user) return null;
+    const code = String(randomInt(100000, 1000000));
+    const expiresAt = this.now() + 15 * 60 * 1000;
+    this.passwordResets.set(user.id, {
+      userId: user.id,
+      codeHash: createHash("sha256").update(code).digest("hex"),
+      expiresAt,
+      attempts: 0
+    });
+    this.persist();
+    return { code, expires_at: new Date(expiresAt).toISOString() };
+  }
+
+  resetPassword(input: { email: string; code: string; password: string }): string {
+    const email = input.email.trim().toLowerCase();
+    const code = input.code.trim();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address");
+    if (!/^\d{6}$/.test(code)) throw new Error("Enter the 6-digit reset code");
+    if (input.password.length < 8) throw new Error("Password must contain at least 8 characters");
+    if (input.password.length > 128) throw new Error("Password must contain at most 128 characters");
+    const user = this.state.users.find((candidate) => candidate.email === email && candidate.passwordHash.length > 0);
+    const reset = user ? this.passwordResets.get(user.id) : undefined;
+    if (!user || !reset) throw new Error("Invalid or expired reset code");
+    if (reset.expiresAt <= this.now()) {
+      this.passwordResets.delete(user.id);
+      this.persist();
+      throw new Error("Reset code has expired. Please request a new code.");
+    }
+    if (reset.attempts >= 5) {
+      this.passwordResets.delete(user.id);
+      this.persist();
+      throw new Error("Too many invalid attempts. Please request a new code.");
+    }
+    const provided = createHash("sha256").update(code).digest();
+    const expected = Buffer.from(reset.codeHash, "hex");
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
+      reset.attempts += 1;
+      if (reset.attempts >= 5) this.passwordResets.delete(user.id);
+      this.persist();
+      throw new Error(reset.attempts >= 5 ? "Too many invalid attempts. Please request a new code." : "Invalid reset code");
+    }
+    user.passwordHash = passwordDigest(input.password);
+    this.passwordResets.delete(user.id);
+    for (const [tokenHash, ownerId] of this.tokens) {
+      if (ownerId === user.id) this.tokens.delete(tokenHash);
+    }
     return this.issueToken(user.id);
   }
 

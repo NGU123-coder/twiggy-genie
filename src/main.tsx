@@ -436,6 +436,83 @@ function App() {
     }
   };
 
+  const requestPasswordReset = async (targetEmail: string): Promise<{ message: string; expires_in_minutes: number; dev_reset_code?: string } | null> => {
+    if (authLoading) return null;
+    setAuthLoading(true);
+    setAuthNotice(null);
+    try {
+      const response = await fetch(apiUrl("/api/auth/forgot-password"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: targetEmail.trim() })
+      });
+      const result = await parseJsonResponse(response, "Could not request password reset");
+      if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "Could not request password reset");
+      const message = typeof result.message === "string"
+        ? result.message
+        : "If an account exists for that email, a 6-digit reset code has been generated.";
+      setAuthNotice({ kind: "success", text: message });
+      notify("Reset code requested", "info");
+      return {
+        message,
+        expires_in_minutes: typeof result.expires_in_minutes === "number" ? result.expires_in_minutes : 15,
+        dev_reset_code: typeof result.dev_reset_code === "string" ? result.dev_reset_code : undefined
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not request password reset";
+      setAuthNotice({ kind: "error", text: message });
+      notify(message, "error");
+      return null;
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const resetPassword = async (payload: { email: string; code: string; password: string }): Promise<boolean> => {
+    if (authLoading) return false;
+    setAuthLoading(true);
+    setAuthNotice(null);
+    try {
+      const response = await fetch(apiUrl("/api/auth/reset-password"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: payload.email.trim(),
+          code: payload.code.trim(),
+          password: payload.password
+        })
+      });
+      const result = await parseJsonResponse(response, "Could not reset password");
+      if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "Could not reset password");
+      if (typeof result.token !== "string" || !result.token) throw new Error("Password reset did not return a session token");
+      sessionStorage.setItem("twiggy-token", result.token);
+      setProfileReady(false);
+      setAccount(null);
+      setCart({ items: [], subtotal: 0, delivery_eta_minutes: null });
+      clearPreviewState();
+      setLastOrder(null);
+      setOrderHistory([]);
+      setFavorites([]);
+      setSavedAddresses([]);
+      setGroupCode("");
+      setGroupCodeInput("");
+      setGroupOrder(null);
+      setMessages(loadStoredMessages(result.token));
+      setToken(result.token);
+      setPassword("");
+      notify("Password updated. You’re signed in!", "success");
+      setAuthNotice({ kind: "success", text: "Password updated. You’re signed in." });
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not reset password";
+      setAuthNotice({ kind: "error", text: message });
+      notify(message, "error");
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const continueAsGuest = async () => {
     if (authLoading) return;
     setAuthLoading(true);
@@ -1029,6 +1106,8 @@ function App() {
           password={password}
           setPassword={setPassword}
           onSubmit={authenticate}
+          onForgotPassword={requestPasswordReset}
+          onResetPassword={resetPassword}
           onContinueAsGuest={continueAsGuest}
           onLogOut={logOut}
           navigate={navigate}
