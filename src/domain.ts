@@ -363,7 +363,7 @@ export class TwiggyCommerce {
     return this.issueToken(user.id);
   }
 
-  requestPasswordReset(rawEmail: string): { code: string; expires_at: string } | null {
+  requestPasswordReset(rawEmail: string): { code: string; name: string; expires_at: string } | null {
     const email = rawEmail.trim().toLowerCase();
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address");
     const user = this.state.users.find((candidate) => candidate.email === email && candidate.passwordHash.length > 0);
@@ -377,7 +377,7 @@ export class TwiggyCommerce {
       attempts: 0
     });
     this.persist();
-    return { code, expires_at: new Date(expiresAt).toISOString() };
+    return { code, name: user.name, expires_at: new Date(expiresAt).toISOString() };
   }
 
   resetPassword(input: { email: string; code: string; password: string }): string {

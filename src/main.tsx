@@ -436,7 +436,13 @@ function App() {
     }
   };
 
-  const requestPasswordReset = async (targetEmail: string): Promise<{ message: string; expires_in_minutes: number; dev_reset_code?: string } | null> => {
+  const requestPasswordReset = async (targetEmail: string): Promise<{
+    message: string;
+    expires_in_minutes: number;
+    email_sent: boolean;
+    delivery_provider: "brevo" | "resend" | "demo";
+    dev_reset_code?: string;
+  } | null> => {
     if (authLoading) return null;
     setAuthLoading(true);
     setAuthNotice(null);
@@ -451,11 +457,17 @@ function App() {
       const message = typeof result.message === "string"
         ? result.message
         : "If an account exists for that email, a 6-digit reset code has been generated.";
+      const emailSent = Boolean(result.email_sent);
+      const provider = result.delivery_provider === "brevo" || result.delivery_provider === "resend"
+        ? result.delivery_provider
+        : "demo";
       setAuthNotice({ kind: "success", text: message });
-      notify("Reset code requested", "info");
+      notify(emailSent ? "Reset code sent to your email" : "Reset code generated (demo mode)", emailSent ? "success" : "info");
       return {
         message,
         expires_in_minutes: typeof result.expires_in_minutes === "number" ? result.expires_in_minutes : 15,
+        email_sent: emailSent,
+        delivery_provider: provider,
         dev_reset_code: typeof result.dev_reset_code === "string" ? result.dev_reset_code : undefined
       };
     } catch (error) {

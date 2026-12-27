@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { Account, PageRoute } from "../types";
 
 type AuthPageProps = {
@@ -17,7 +17,13 @@ type AuthPageProps = {
   password: string;
   setPassword: (value: string) => void;
   onSubmit: (mode: "login" | "signup") => Promise<boolean>;
-  onForgotPassword: (email: string) => Promise<{ message: string; expires_in_minutes: number; dev_reset_code?: string } | null>;
+  onForgotPassword: (email: string) => Promise<{
+    message: string;
+    expires_in_minutes: number;
+    email_sent: boolean;
+    delivery_provider: "brevo" | "resend" | "demo";
+    dev_reset_code?: string;
+  } | null>;
   onResetPassword: (payload: { email: string; code: string; password: string }) => Promise<boolean>;
   onContinueAsGuest: () => Promise<void>;
   onLogOut: () => Promise<void>;
@@ -51,7 +57,22 @@ export function AuthPage(props: AuthPageProps) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [demoResetCode, setDemoResetCode] = useState<string | null>(null);
+  const [resetEmailSent, setResetEmailSent] = useState(false);
   const [resetExpiresMinutes, setResetExpiresMinutes] = useState<number>(15);
+  const [resendCooldown, setResendCooldown] = useState<number>(0);
+  const codeInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (resetView === "verify") {
+      codeInputRef.current?.focus();
+    }
+  }, [resetView]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   const strength = passwordStrength(resetView === "verify" ? newPassword : password);
   const isAlreadySignedIn = Boolean(account && !account.is_guest);
@@ -68,6 +89,8 @@ export function AuthPage(props: AuthPageProps) {
     setNewPassword("");
     setConfirmPassword("");
     setDemoResetCode(null);
+    setResetEmailSent(false);
+    setResendCooldown(0);
     setAuthNotice(null);
     navigate(targetRoute);
   };
@@ -79,6 +102,8 @@ export function AuthPage(props: AuthPageProps) {
     setNewPassword("");
     setConfirmPassword("");
     setDemoResetCode(null);
+    setResetEmailSent(false);
+    setResendCooldown(0);
     setResetView("request");
   };
 
@@ -93,7 +118,9 @@ export function AuthPage(props: AuthPageProps) {
     const result = await onForgotPassword(email);
     if (result) {
       setDemoResetCode(result.dev_reset_code ?? null);
+      setResetEmailSent(result.email_sent);
       setResetExpiresMinutes(result.expires_in_minutes);
+      setResendCooldown(30);
       setResetView("verify");
     }
   };
@@ -244,26 +271,32 @@ export function AuthPage(props: AuthPageProps) {
                 <>
                   <div className="auth-card-heading">
                     <h2>Enter reset code</h2>
-                    <p>Check for the 6-digit code sent to <strong>{email.trim()}</strong>. It expires in {resetExpiresMinutes} minutes.</p>
+                    <p>
+                      {resetEmailSent
+                        ? <>We sent a 6-digit code to <strong>{email.trim()}</strong> (check inbox &amp; spam). It expires in {resetExpiresMinutes} minutes.</>
+                        : <>Enter the 6-digit code for <strong>{email.trim()}</strong>. It expires in {resetExpiresMinutes} minutes.</>}
+                    </p>
                   </div>
 
                   {authNotice && (
                     <div className={`auth-notice ${authNotice.kind}`} role="status">{authNotice.text}</div>
                   )}
 
-                  {demoResetCode && (
+                  {!resetEmailSent && (
                     <div className="auth-code-banner" role="note">
                       <div>
-                        <div>Demo mode (no email service configured)</div>
-                        <strong>{demoResetCode}</strong>
+                        <div>Email delivery isn’t configured yet (set <code>BREVO_API_KEY</code> or <code>RESEND_API_KEY</code> on the server).</div>
+                        {demoResetCode && <strong>{demoResetCode}</strong>}
                       </div>
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        onClick={() => setResetCode(demoResetCode)}
-                      >
-                        Fill code
-                      </button>
+                      {demoResetCode && (
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          onClick={() => setResetCode(demoResetCode)}
+                        >
+                          Fill code
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -271,6 +304,7 @@ export function AuthPage(props: AuthPageProps) {
                     <label className="auth-field">
                       <span>6-digit reset code</span>
                       <input
+                        ref={codeInputRef}
                         className="auth-code-input"
                         type="text"
                         inputMode="numeric"
@@ -342,8 +376,8 @@ export function AuthPage(props: AuthPageProps) {
                     <button type="button" className="auth-link-btn" onClick={() => { setResetView("request"); setAuthNotice(null); }}>
                       ← Change email
                     </button>
-                    <button type="button" className="auth-link-btn" disabled={authLoading} onClick={() => void handleRequestReset()}>
-                      Resend code
+                    <button type="button" className="auth-link-btn" disabled={authLoading || resendCooldown > 0} onClick={() => void handleRequestReset()}>
+                      {resendCooldown > 0 ? `Resend code (${resendCooldown}s)` : "Resend code"}
                     </button>
                   </div>
                 </>

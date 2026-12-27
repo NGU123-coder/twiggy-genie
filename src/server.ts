@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { catalogStats, commerce, type TwiggyCommerce } from "./domain.js";
 import { answerGenie, resetConversation } from "./genie.js";
+import { getMailConfig, sendPasswordResetEmail } from "./mailer.js";
 
 const profileSchema = z.object({
   diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).default("veg"),
@@ -255,15 +256,44 @@ export function createApp(service: TwiggyCommerce = commerce) {
       return sendError(response, error, 401);
     }
   });
-  app.post("/api/auth/forgot-password", authRateLimit, (request, response) => {
+  app.post("/api/auth/forgot-password", authRateLimit, async (request, response) => {
     const body = z.object({ email: z.string() }).safeParse(request.body);
     if (!body.success) return response.status(400).json({ error: "Enter a valid email address" });
     try {
-      const result = service.requestPasswordReset(body.data.email);
+      const normalizedEmail = body.data.email.trim().toLowerCase();
+      const result = service.requestPasswordReset(normalizedEmail);
+      const mailConfig = getMailConfig();
+      const expiresInMinutes = 15;
+
+      if (mailConfig.mode !== "demo") {
+        if (result) {
+          const delivery = await sendPasswordResetEmail({
+            to: normalizedEmail,
+            name: result.name,
+            code: result.code,
+            expiresInMinutes
+          });
+          if (!delivery.delivered) {
+            console.error(`Password reset email failed (${delivery.provider}): ${delivery.error ?? "unknown error"}`);
+            return response.status(502).json({
+              error: "Could not send reset email right now. Please check email configuration or try again shortly."
+            });
+          }
+        }
+        return response.json({
+          message: "If an account exists for that email, we’ve sent a 6-digit reset code. Check your inbox and spam folder.",
+          expires_in_minutes: expiresInMinutes,
+          email_sent: true,
+          delivery_provider: mailConfig.mode
+        });
+      }
+
       const showDemoCode = process.env.TWIGGY_HIDE_DEMO_RESET_CODE !== "true";
       return response.json({
         message: "If an account exists for that email, a 6-digit reset code has been generated.",
-        expires_in_minutes: 15,
+        expires_in_minutes: expiresInMinutes,
+        email_sent: false,
+        delivery_provider: "demo",
         ...(showDemoCode && result ? { dev_reset_code: result.code } : {})
       });
     } catch (error) {

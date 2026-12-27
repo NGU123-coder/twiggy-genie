@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createApp } from "../src/server.js";
 import { sanitizeRestaurantDescription, TwiggyCommerce } from "../src/domain.js";
 import { answerGenie } from "../src/genie.js";
+import { buildPasswordResetEmail, getMailConfig, sendPasswordResetEmail } from "../src/mailer.js";
 
 let server: Server;
 let baseUrl: string;
@@ -859,4 +860,130 @@ test("duplicate email signup is rejected and forgot/reset password rotates crede
   const guestToken = isolated.createEvaluationUser({ diet: "veg" });
   const guestAccount = isolated.account(isolated.authenticate(guestToken)!);
   assert.equal(isolated.requestPasswordReset(guestAccount.email), null);
+});
+
+test("mailer delivers password reset codes via Brevo/Resend HTTPS APIs and falls back to demo mode cleanly", async () => {
+  assert.equal(getMailConfig({}).mode, "demo");
+  assert.equal(getMailConfig({ RESEND_API_KEY: "re_test" }).fromEmail, "onboarding@resend.dev");
+  assert.equal(getMailConfig({ BREVO_API_KEY: "xkeysib_test", RESEND_API_KEY: "re_test", TWIGGY_MAIL_FROM: "me@gmail.com" }).mode, "brevo");
+
+  const rendered = buildPasswordResetEmail({ name: "<script>alert(1)</script>", code: "123456", expiresInMinutes: 15 });
+  assert.match(rendered.subject, /123456/);
+  assert.ok(!rendered.html.includes("<script>"));
+  assert.match(rendered.html, /&lt;script&gt;/);
+
+  const missingSender = await sendPasswordResetEmail(
+    { to: "user@example.test", name: "User", code: "123456", expiresInMinutes: 15 },
+    { env: { BREVO_API_KEY: "xkeysib_test" } }
+  );
+  assert.equal(missingSender.delivered, false);
+  assert.equal(missingSender.provider, "brevo");
+
+  let capturedUrl = "";
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, unknown> = {};
+  const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(input);
+    capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+    capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return new Response("{}", { status: 201 });
+  };
+
+  const brevoResult = await sendPasswordResetEmail(
+    { to: "user@example.test", name: "Aarav", code: "654321", expiresInMinutes: 15 },
+    {
+      env: { BREVO_API_KEY: "xkeysib_test", TWIGGY_MAIL_FROM: "sender@example.test", TWIGGY_MAIL_FROM_NAME: "Twiggy App" },
+      fetchImpl: mockFetch as typeof fetch
+    }
+  );
+  assert.deepEqual(brevoResult, { delivered: true, provider: "brevo" });
+  assert.equal(capturedUrl, "https://api.brevo.com/v3/smtp/email");
+  assert.equal(capturedHeaders["api-key"], "xkeysib_test");
+  assert.deepEqual(capturedBody.sender, { name: "Twiggy App", email: "sender@example.test" });
+
+  const resendResult = await sendPasswordResetEmail(
+    { to: "user@example.test", name: "Aarav", code: "654321", expiresInMinutes: 15 },
+    {
+      env: { RESEND_API_KEY: "re_test_key" },
+      fetchImpl: mockFetch as typeof fetch
+    }
+  );
+  assert.deepEqual(resendResult, { delivered: true, provider: "resend" });
+  assert.equal(capturedUrl, "https://api.resend.com/emails");
+  assert.equal(capturedHeaders.Authorization, "Bearer re_test_key");
+
+  const failingResend = await sendPasswordResetEmail(
+    { to: "user@example.test", name: "Aarav", code: "654321", expiresInMinutes: 15 },
+    {
+      env: { RESEND_API_KEY: "re_bad_key" },
+      fetchImpl: (async () => new Response("invalid api key", { status: 403 })) as typeof fetch
+    }
+  );
+  assert.equal(failingResend.delivered, false);
+  assert.equal(failingResend.provider, "resend");
+  assert.match(failingResend.error ?? "", /403/);
+
+  const demoCheck = await sendPasswordResetEmail(
+    { to: "user@example.test", name: "Aarav", code: "654321", expiresInMinutes: 15 },
+    { env: {} }
+  );
+  assert.deepEqual(demoCheck, { delivered: false, provider: "demo" });
+});
+
+test("forgot-password returns 502 instead of leaking code when real email delivery fails", async () => {
+  const prevResend = process.env.RESEND_API_KEY;
+  const prevBrevo = process.env.BREVO_API_KEY;
+  const prevFetch = globalThis.fetch;
+  delete process.env.BREVO_API_KEY;
+  process.env.RESEND_API_KEY = "re_invalid_test";
+
+  const email = "mailer-fail@example.test";
+  await prevFetch(`${baseUrl}/api/auth/signup`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: "valid-password-123", name: "Mailer User" })
+  });
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).includes("api.resend.com")) {
+      return new Response("unauthorized", { status: 401 });
+    }
+    return prevFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const failed = await prevFetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email })
+    });
+    assert.equal(failed.status, 502);
+    const body = await failed.json() as { error?: string; dev_reset_code?: string };
+    assert.match(body.error ?? "", /Could not send reset email/i);
+    assert.equal(body.dev_reset_code, undefined);
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("api.resend.com")) {
+        return new Response("{\"id\":\"email_123\"}", { status: 200 });
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    const sent = await prevFetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email })
+    });
+    assert.equal(sent.status, 200);
+    const sentBody = await sent.json() as { email_sent?: boolean; delivery_provider?: string; dev_reset_code?: string };
+    assert.equal(sentBody.email_sent, true);
+    assert.equal(sentBody.delivery_provider, "resend");
+    assert.equal(sentBody.dev_reset_code, undefined);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevResend === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevResend;
+    if (prevBrevo === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = prevBrevo;
+  }
 });
